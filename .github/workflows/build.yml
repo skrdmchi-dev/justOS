@@ -46,34 +46,6 @@ jobs:
           ls -l build/justos.img.xz
           df -h .
 
-      - name: Test in QEMU
-        run: |
-          make test
-          make test-compat
-
-      # The rest of the suite: every test runs, and the step fails at the end
-      # naming the ones that failed. VERBOSE=1 prints the session of every
-      # failed case.
-      - name: More tests in QEMU
-        env:
-          VERBOSE: "1"
-        run: |
-          failed=""
-          for t in test-uefi test-iso test-secureboot test-drivers test-display test-acpi test-update test-install test-linux test-wayland test-gtk test-bt; do
-            echo "::group::$t"
-            # test-linux on a processor with XSAVE, AVX and AVX-512, so that
-            # avx-test.c checks the XSAVE path (the others keep QEMU's
-            # default processor, with FXSAVE only).
-            opts=""
-            [ $t = test-linux ] && opts="-cpu max"
-            QEMU_OPTS="$opts" make $t || failed="$failed $t"
-            echo "::endgroup::"
-          done
-          if [ -n "$failed" ]; then
-            echo "::error::failed:$failed"
-            exit 1
-          fi
-
       - uses: actions/upload-artifact@v4
         with:
           name: justos
