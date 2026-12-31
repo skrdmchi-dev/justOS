@@ -480,6 +480,12 @@ pub fn rpp(w: u32) -> Rpp {
     Rpp { seq: get(w, 30, 16), status: get(w, 15, 13), qsel: get(w, 12, 8), mac_id: get(w, 7, 0) }
 }
 
+/// Iterates the 4-byte release report entries (`struct rtw89_pci_rpp_fmt`)
+/// in a release-report packet's payload.
+pub fn rpps(payload: &[u8]) -> impl Iterator<Item = Rpp> + '_ {
+    payload.as_chunks::<4>().0.iter().map(|w| rpp(u32::from_le_bytes(*w)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,5 +649,20 @@ mod tests {
         assert!(ppdu_phy_status(&p).is_none());
         let r = rpp(1 << 31 | 17 << 16 | 2 << 13 | 0x12 << 8 | 3);
         assert_eq!(r, Rpp { seq: 17, status: 2, qsel: 0x12, mac_id: 3 });
+        // A single 4-byte RPP and a 3-entry (12-byte) batch must all be decoded.
+        let mut batch = [0u8; 12];
+        batch[0..4].copy_from_slice(&(1u32 << 31 | 5 << 16).to_le_bytes());
+        batch[4..8].copy_from_slice(&(1u32 << 31 | 6 << 16 | 0x12 << 8).to_le_bytes());
+        batch[8..12].copy_from_slice(&(1u32 << 31 | 7 << 16 | 1 << 13).to_le_bytes());
+        assert_eq!(rpps(&batch[..4]).count(), 1);
+        let decoded: alloc::vec::Vec<_> = rpps(&batch).collect();
+        assert_eq!(
+            decoded,
+            [
+                Rpp { seq: 5, status: 0, qsel: 0, mac_id: 0 },
+                Rpp { seq: 6, status: 0, qsel: 0x12, mac_id: 0 },
+                Rpp { seq: 7, status: 1, qsel: 0, mac_id: 0 },
+            ]
+        );
     }
 }
