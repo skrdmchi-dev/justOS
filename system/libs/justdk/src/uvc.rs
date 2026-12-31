@@ -226,8 +226,12 @@ impl ProbeResult {
 }
 
 /// The alternate setting to stream on: the smallest that carries
-/// `payload` bytes per interval, else the largest.
+/// `payload` bytes per interval, else the largest (also when the camera
+/// leaves `payload` as zero).
 pub fn pick_alternate(alts: &[Alternate], payload: u32) -> Option<Alternate> {
+    if payload == 0 {
+        return alts.iter().max_by_key(|a| a.bytes).copied();
+    }
     alts.iter().filter(|a| a.bytes >= payload).min_by_key(|a| a.bytes).or_else(|| alts.iter().max_by_key(|a| a.bytes)).copied()
 }
 
@@ -244,6 +248,7 @@ pub struct Assembler {
 
 const HDR_FID: u8 = 1 << 0;
 const HDR_EOF: u8 = 1 << 1;
+const HDR_STI: u8 = 1 << 5;
 const HDR_ERR: u8 = 1 << 6;
 
 impl Assembler {
@@ -262,9 +267,13 @@ impl Assembler {
             return;
         }
         let info = packet[1];
+        if info & HDR_STI != 0 {
+            return;
+        }
         let fid = info & HDR_FID != 0;
-        // The FID flipped: the picture before ended without EOF.
-        if self.fid.is_some_and(|f| f != fid) && !self.buf.is_empty() {
+        // The FID flipped: the picture before ended without EOF (or had
+        // only an error header, so `finish` still resets `error`).
+        if self.fid.is_some_and(|f| f != fid) {
             self.finish(&mut done);
         }
         self.fid = Some(fid);
@@ -272,7 +281,7 @@ impl Assembler {
             self.error = true;
         }
         let data = &packet[hlen..];
-        if self.buf.len() + data.len() > self.limit {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
             self.error = true;
         } else {
             self.buf.extend_from_slice(data);
@@ -397,5 +406,36 @@ mod tests {
         push(&mut a, &[12, 0x83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8]); // long header
         push(&mut a, &[1, 0x80, 9]); // bad header: ignored
         assert_eq!(got, [alloc::vec![1, 2, 3], alloc::vec![4, 5], alloc::vec![8]]);
+    }
+
+    #[test]
+    fn empty_error_packet_does_not_drop_next_frame() {
+        let mut a = Assembler::new(100);
+        let mut got: Vec<Vec<u8>> = Vec::new();
+        let mut push = |a: &mut Assembler, p: &[u8]| a.push(p, |f| got.push(f.to_vec()));
+        // Frame 0: an error packet with no payload and no EOF.
+        push(&mut a, &[2, 0xC0]);
+        // Frame 1 (FID flipped): valid frame, must not inherit frame 0's error.
+        push(&mut a, &[2, 0x81, 10, 11]);
+        push(&mut a, &[2, 0x83, 12]);
+        assert_eq!(got, [alloc::vec![10, 11, 12]]);
+    }
+
+    #[test]
+    fn ignores_still_image_packets() {
+        let mut a = Assembler::new(100);
+        let mut got: Vec<Vec<u8>> = Vec::new();
+        let mut push = |a: &mut Assembler, p: &[u8]| a.push(p, |f| got.push(f.to_vec()));
+        push(&mut a, &[2, 0x80, 1, 2]);
+        // Still-image packet (STI bit 5) with different FID and payload: ignored.
+        push(&mut a, &[2, 0xA1, 99, 98]);
+        push(&mut a, &[2, 0x82, 3]);
+        assert_eq!(got, [alloc::vec![1, 2, 3]]);
+    }
+
+    #[test]
+    fn pick_alternate_zero_payload_uses_largest() {
+        let alts = [Alternate { alt: 1, endpoint: 0x81, bytes: 128 }, Alternate { alt: 2, endpoint: 0x81, bytes: 3072 }];
+        assert_eq!(pick_alternate(&alts, 0).unwrap().alt, 2);
     }
 }
