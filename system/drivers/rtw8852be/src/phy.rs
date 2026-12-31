@@ -45,12 +45,22 @@ const RR_LUTWD0: u32 = 0x3F;
 const RR_LUTWE2: u32 = 0xEE;
 const RR_LUTWE: u32 = 0xEF;
 const RR_WLSEL: u32 = 0x02;
-// The 8851B's lock check and trims (reg.h).
+// The 8851B's lock check, trims and RF calibrations (reg.h).
+const RR_MOD: u32 = 0x00;
+const RR_RSV1: u32 = 0x05;
+const RR_RCKC: u32 = 0x1B;
+const RR_RCKS: u32 = 0x1C;
 const RR_TM2: u32 = 0x43;
 const RR_BIASA: u32 = 0x60;
+const RR_DCK: u32 = 0x92;
+const RR_DCK1: u32 = 0x93;
 const RR_POW: u32 = 0xA0;
 const RR_SX: u32 = 0xAF;
+const RR_VCO: u32 = 0xB2;
+const RR_VCI: u32 = 0xB3;
 const RR_SYNFB: u32 = 0xC5;
+const RR_IBD: u32 = 0xC9;
+const RR_AACK: u32 = 0xCA;
 const RR_LCK_TRG: u32 = 0xD3;
 const RR_MMD: u32 = 0xD5;
 const RR_SYNLUT: u32 = 0xDD;
@@ -308,6 +318,7 @@ pub(crate) fn init(chip: &Chip, tables: &[(u32, phytbl::Table)], rfe: u8, cv: u8
         chip.power_trim_b1();
         chip.rx_path_b1();
         chip.btc_rf_init_b1(rfe);
+        chip.rfk_init_b1();
         return Ok(out);
     }
     // __rtw8852bx_bb_sethw: no sounding without an NDP.
@@ -513,6 +524,84 @@ impl Chip {
         if !b8851::rfe_shared_antenna(rfe) {
             self.rf_w(0, RR_WLSEL, 0x700, 0x4);
         }
+    }
+
+    /// rtw8851b_aack, rtw8851b_rck and rtw8851b_rx_dck (rtw8851b_rfk.c):
+    /// VCO amplitude, analog filter RC, and RX DC-offset calibrations.
+    fn rfk_init_b1(&self) {
+        // AACK
+        let r05 = self.rf_r(0, RR_RSV1, RFREG_MASK);
+        let rd3 = self.rf_r(0, RR_LCK_TRG, RFREG_MASK);
+        self.rf_w(0, RR_MOD, 0xF << 16, 0x3);
+        self.rf_w(0, RR_RSV1, RFREG_MASK, 0);
+        self.rf_w(0, RR_LCK_TRG, bit(4), 0);
+        for _ in 0..4 {
+            self.rf_w(0, RR_AACK, RFREG_MASK, 0x8201E);
+            self.rf_w(0, RR_AACK, RFREG_MASK, 0x8201F);
+            udelay(self, 100);
+            for _ in 0..1000 {
+                if self.rf_r(0, 0xD0, bit(16)) != 0 {
+                    break;
+                }
+                udelay(self, 1);
+            }
+            self.rf_w(0, RR_VCI, bit(7), 1);
+            let mut ok = true;
+            for i in 0..4u32 {
+                self.rf_w(0, RR_VCO, 0x3 << 8, i);
+                ok &= self.rf_r(0, RR_IBD, 0x1F) != 0;
+            }
+            self.rf_w(0, RR_VCI, bit(7), 0);
+            if ok {
+                break;
+            }
+        }
+        self.rf_w(0, RR_RSV1, RFREG_MASK, r05);
+        self.rf_w(0, RR_LCK_TRG, RFREG_MASK, rd3);
+
+        // RCK
+        let r05 = self.rf_r(0, RR_RSV1, RFREG_MASK);
+        self.rf_w(0, RR_RSV1, bit(0), 0);
+        self.rf_w(0, RR_MOD, 0xF << 16, 0x3);
+        self.rf_w(0, RR_RCKC, RFREG_MASK, 0x00240);
+        for _ in 0..15 {
+            if self.rf_r(0, RR_RCKS, bit(3)) != 0 {
+                break;
+            }
+            udelay(self, 2);
+        }
+        let rck = self.rf_r(0, RR_RCKC, 0x1F << 10);
+        self.rf_w(0, RR_RCKC, RFREG_MASK, rck);
+        self.rf_w(0, RR_RSV1, RFREG_MASK, r05);
+
+        let dck = self.rx_dck_b1();
+        justdrv::info!("stage 14: RTL8851B RFK done (RCK {rck:#x}, RX_DCK {dck:#04x})");
+    }
+
+    /// rtw8851b_rx_dck: cancels the RX baseband DC offset and stores it in
+    /// the RX LUT entry.
+    fn rx_dck_b1(&self) -> u32 {
+        let r05 = self.rf_r(0, RR_RSV1, RFREG_MASK);
+        self.rf_w(0, RR_RSV1, bit(0), 0);
+        self.rf_w(0, RR_MOD, 0xF << 16, 0x3);
+        self.rf_w(0, RR_DCK, bit(0), 0);
+        self.rf_w(0, RR_DCK, bit(0), 1);
+        for _ in 0..1000 {
+            if self.rf_r(0, RR_DCK, bit(8)) != 0 {
+                break;
+            }
+            udelay(self, 2);
+        }
+        self.rf_w(0, RR_DCK, bit(0), 0);
+        let val_i = self.rf_r(0, RR_DCK, 0xF << 16);
+        let val_q = self.rf_r(0, RR_DCK1, 0xF << 16);
+        let val = (val_q << 4) | val_i;
+        self.rf_w(0, RR_LUTWE2, bit(6), 1);
+        self.rf_w(0, RR_LUTWA, RFREG_MASK, 0x3);
+        self.rf_w(0, RR_LUTWD0, RFREG_MASK, val);
+        self.rf_w(0, RR_LUTWE2, bit(6), 0);
+        self.rf_w(0, RR_RSV1, RFREG_MASK, r05);
+        val
     }
 
     /// rtw8851b_set_channel_bb for a 20 MHz channel (the gain table, the
@@ -728,6 +817,7 @@ impl Chip {
             self.bb_mask(0x2344, bit(31), 0);
         }
         self.bb_mask(0x0C3C, bit(9), 0);
+        self.rx_dck_b1();
         locked
     }
 
