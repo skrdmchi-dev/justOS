@@ -88,6 +88,12 @@ const ADDR_CAM_CTRL: usize = 0xCE34;
 const RESPBA_CAM_CTRL: usize = 0xCE3C;
 const RX_SR_CTRL: usize = 0xCE4A;
 const BSSID_SRC_CTRL: usize = 0xCE4B;
+// LTE/coex grant registers (rtw89_mac_cfg_ctrl_path, rtw89_mac_cfg_gnt).
+const SYS_SDIO_CTRL_3: usize = 0x0073;
+const LTE_CTRL: usize = 0xDAF0;
+const LTE_WDATA: usize = 0xDAF4;
+const LTE_RDATA: usize = 0xDAF8;
+const LTE_SW_CFG_1: u32 = 0x0038;
 
 /// Every frame of every subtype goes to the host (2 bits per subtype).
 const RX_FLTR_FRAME_TO_HOST: u32 = 0x5555_5555;
@@ -359,7 +365,45 @@ impl Chip {
             self.clr32(RSP_CHK_SIG, bit(30));
         }
         self.pci_post_init();
+        if !self.c {
+            self.grant_wl();
+        }
         Ok(pages)
+    }
+
+    fn lte_ready(&self) -> bool {
+        let start = justdrv::time_ms();
+        while self.r.read8(LTE_CTRL + 3) & (1 << 5) == 0 {
+            if justdrv::time_ms() - start > 50 {
+                return false;
+            }
+            core::hint::spin_loop();
+        }
+        true
+    }
+
+    /// Switches the coex/LTE control path to Wi-Fi and grants GNT_WL = 1
+    /// (rtw89_mac_cfg_ctrl_path + rtw89_mac_cfg_gnt) so Bluetooth does not
+    /// gate off Wi-Fi RX/TX on combo cards.
+    fn grant_wl(&self) {
+        let sdio_before = self.r.read8(SYS_SDIO_CTRL_3);
+        self.r.write8(SYS_SDIO_CTRL_3, sdio_before | (1 << 2));
+        if !self.lte_ready() {
+            justdrv::warn!("stage 13: LTE coex interface not ready (SYS_SDIO_CTRL+3 {sdio_before:#04x})");
+            return;
+        }
+        self.w32(LTE_CTRL, 0x800F_0000 | LTE_SW_CFG_1);
+        let before = self.r32(LTE_RDATA);
+        if !self.lte_ready() {
+            return;
+        }
+        let gnt = rtw8852b_fw::b8851::LTE_SW_CFG_1_GNT_WL;
+        self.w32(LTE_WDATA, gnt);
+        self.w32(LTE_CTRL, 0xC00F_0000 | LTE_SW_CFG_1);
+        justdrv::info!(
+            "stage 13: coex grant to Wi-Fi (SDIO+3 {sdio_before:#04x} -> {:#04x}, LTE_SW_CFG_1 {before:#010x} -> {gnt:#010x})",
+            self.r.read8(SYS_SDIO_CTRL_3)
+        );
     }
 
     /// Lets every frame the radio hears reach the host: neither "to us"

@@ -65,6 +65,27 @@ pub fn rfe_has_antenna_switch(rfe: u8) -> bool {
     rfe <= 50 && rfe % 3 == 2
 }
 
+/// Whether the board shares one antenna with Bluetooth (rtw8851b_btc_set_rfe:
+/// rfe_type 3*n+1 is 1-antenna shared, 3*n+2 and 3*n+3 are 2-antenna dedicated).
+pub fn rfe_shared_antenna(rfe: u8) -> bool {
+    rfe != 0 && rfe % 3 == 1
+}
+
+/// R_AX_LTE_SW_CFG_1 value that grants Wi-Fi (GNT_WL = 1, GNT_BT = 0) under
+/// software control on both RF and baseband for paths S0 and S1
+/// (rtw89_mac_cfg_gnt).
+pub const LTE_SW_CFG_1_GNT_WL: u32 = 0x7700_7700;
+
+/// (LUT group, TRX mask) pairs written to RR_LUTWA/RR_LUTWD0 in
+/// rtw8851b_btc_init_cfg so BT does not mask Wi-Fi RX when GNT_WL is low.
+pub fn btc_trx_masks(rfe: u8) -> [(u32, u32); 3] {
+    let shared = rfe_shared_antenna(rfe);
+    let base = if shared { 3 } else { 0 };
+    let tx_val = if shared { 0x55F } else { 0x5FF };
+    // SS group = 0, TX group = 1, RX group = 2 (shifted by +3 on 1-antenna shared).
+    [(base, 0x5FF), (base + 2, 0x5DF), (base + 1, tx_val)]
+}
+
 /// The bit of BB 0x5868 where the two antenna switch outputs of a state
 /// start (rtw8851b_bb_gpio_trsw).
 pub fn trsw_shift(tx_path_en: u32, trsw_tx: u32, trsw_rx: u32) -> u32 {
@@ -198,6 +219,10 @@ mod tests {
         assert_eq!(efuse_cv(0xF0), None);
         assert!(rfe_has_antenna_switch(2) && rfe_has_antenna_switch(50));
         assert!(!rfe_has_antenna_switch(1) && !rfe_has_antenna_switch(3) && !rfe_has_antenna_switch(53));
+        assert!(rfe_shared_antenna(1) && rfe_shared_antenna(4));
+        assert!(!rfe_shared_antenna(0) && !rfe_shared_antenna(2) && !rfe_shared_antenna(3));
+        assert_eq!(btc_trx_masks(2), [(0, 0x5FF), (2, 0x5DF), (1, 0x5FF)]);
+        assert_eq!(btc_trx_masks(1), [(3, 0x5FF), (5, 0x5DF), (4, 0x55F)]);
         assert_eq!((trsw_shift(0, 0, 0), trsw_shift(1, 1, 1)), (16, 30));
     }
 
