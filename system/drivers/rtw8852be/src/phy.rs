@@ -319,6 +319,7 @@ pub(crate) fn init(chip: &Chip, tables: &[(u32, phytbl::Table)], rfe: u8, cv: u8
         chip.rx_path_b1();
         chip.btc_rf_init_b1(rfe);
         chip.rfk_init_b1();
+        chip.txpwr_init_b1();
         return Ok(out);
     }
     // __rtw8852bx_bb_sethw: no sounding without an NDP.
@@ -602,6 +603,35 @@ impl Chip {
         self.rf_w(0, RR_LUTWE2, bit(6), 0);
         self.rf_w(0, RR_RSV1, RFREG_MASK, r05);
         val
+    }
+
+    /// rtw8851b_init_txpwr_unit, rtw8851b_set_txpwr_ref and flat 15 dBm
+    /// by-rate / limit tables so the card does not transmit at the 0 dBm
+    /// reset default.
+    fn txpwr_init_b1(&self) {
+        // rtw8851b_init_txpwr_unit
+        self.w32(0xD248, 0x0776_3333);
+        self.w32(0xD220, 0x01EB_F000);
+        self.w32(0xD240, 0x0002_F8FF);
+        self.set32(0xD288, bit(31));
+        self.mask32(0xD28C, 0x1F, 0);
+        self.mask32(0xD290, 0x1F, 0x1D);
+        // rtw8851b_set_txpwr_ref (ref = 0)
+        self.mask32(0xD200, 0x3FFFF << 10, 0);
+        self.bb_mask(0x5804, 0x07FF_FFFF, b8851::TXPWR_REF_B1);
+        self.bb_mask(0x5808, 0x07FF_FFFF, b8851::TXPWR_REF_B1);
+        // rtw89_phy_set_txpwr_offset / byrate / limit / limit_ru (1SS)
+        self.mask32(0xD204, 0xFFFFF, 0);
+        let pwr = b8851::txpwr_mac_word(b8851::DEFAULT_TXPWR_DBM);
+        for a in (0xD2C0..=0xD2D8).step_by(4) {
+            self.w32(a, pwr);
+        }
+        for a in (0xD2EC..=0xD310).step_by(4) {
+            self.w32(a, pwr);
+        }
+        for a in (0xD33C..=0xD350).step_by(4) {
+            self.w32(a, pwr);
+        }
     }
 
     /// rtw8851b_set_channel_bb for a 20 MHz channel (the gain table, the
