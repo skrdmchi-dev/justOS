@@ -279,12 +279,15 @@ impl Lun {
         } else {
             // SAFETY: the kernel passes a buffer of `count` blocks.
             let data = unsafe { core::slice::from_raw_parts_mut(buf, count as usize * self.block_size as usize) };
-            // A device that went silent twice gets small requests.
+            // A device that went silent twice gets 4 KiB requests; otherwise
+            // cap each SCSI command at 32 KiB so it fits inside a single xHCI
+            // bulk buffer and stays within USB 2.0 flash drives' limits.
             let few = (4096 / self.block_size).max(1);
+            let max_step = (32768 / self.block_size).max(1);
             if m.care >= 2 || m.small.load(Ordering::Acquire) {
                 self.pieces(lba, few, data, write)
             } else {
-                let st = self.piece(lba, count, data, write);
+                let st = self.pieces(lba, max_step, data, write);
                 if st == OK || st == E_GONE || count <= few || m.gone.load(Ordering::Acquire) {
                     st
                 } else {
