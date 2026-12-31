@@ -167,9 +167,12 @@ struct Installer {
     chosen: Option<usize>,
     /// The first disk row shown.
     scroll: usize,
-    /// When the disks were last looked at (ms), and whether they have been.
+    /// When the disks were last looked at (ms), whether they have been, and
+    /// the in-memory block-device signature at that time so idle ticks do not
+    /// re-probe every disk and block the UI thread when nothing changed.
     looked: u64,
     looked_once: bool,
+    block_sig: Vec<(String, u64)>,
     /// A line on the disks screen: what changed.
     notice: Option<String>,
     /// The disk confirmed, then installed on.
@@ -205,6 +208,13 @@ struct Installer {
 
 fn now_ms() -> u64 {
     crate::time::uptime_ms()
+}
+
+/// Pure in-memory snapshot of registered block devices (name, sector count),
+/// used to detect hot-plug/unplug without issuing blocking disk I/O on the UI
+/// thread every [`LOOK_MS`].
+fn block_sig() -> Vec<(String, u64)> {
+    crate::dev::block::list().into_iter().map(|d| (d.name.clone(), d.sectors)).collect()
 }
 
 fn exists(path: &str) -> bool {
@@ -431,6 +441,7 @@ impl Installer {
     /// Reads the disks again; keeps the one chosen if it did not change.
     fn look(&mut self) {
         let was = self.chosen.and_then(|i| self.disks.get(i)).map(|t| (t.disk.name.clone(), t.code.clone(), t.name.clone()));
+        self.block_sig = block_sig();
         self.disks = install::targets();
         self.side = self.disks.iter().map(|t| install::alongside_check(t).map(|(_, s)| s * install::SECTOR_BYTES)).collect();
         self.need = install::needed();
@@ -474,6 +485,7 @@ impl Installer {
     /// On the confirmation: the disk must still be there as it was.
     fn recheck(&mut self) {
         self.looked = now_ms();
+        self.block_sig = block_sig();
         let Some(t) = &self.target else { return };
         let same = install::targets().iter().any(|n| n.disk.name == t.disk.name && n.code == t.code && n.usable());
         if !same {
@@ -1188,10 +1200,20 @@ impl View for Installer {
                 let now = now_ms();
                 match self.screen {
                     Screen::Disks if now >= self.looked + LOOK_MS => {
-                        self.look();
-                        l.damage(lay.card);
+                        if block_sig() != self.block_sig {
+                            self.look();
+                            l.damage(lay.card);
+                        } else {
+                            self.looked = now;
+                        }
                     }
-                    Screen::Confirm if now >= self.looked + LOOK_MS => self.recheck(),
+                    Screen::Confirm if now >= self.looked + LOOK_MS => {
+                        if block_sig() != self.block_sig {
+                            self.recheck();
+                        } else {
+                            self.looked = now;
+                        }
+                    }
                     Screen::Working => self.update_eta(),
                     _ => {}
                 }
@@ -1290,6 +1312,7 @@ pub fn run(d: &mut Display) {
         scroll: 0,
         looked: 0,
         looked_once: false,
+        block_sig: Vec::new(),
         notice: None,
         target: None,
         understood: false,
