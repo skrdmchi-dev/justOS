@@ -151,8 +151,7 @@ impl Radio {
             let end = (at + d.pkt_size).min(buf.len());
             let mut failed = 0;
             let mut seqs = alloc::vec::Vec::new();
-            for w in buf[at..end].as_chunks::<8>().0 {
-                let r = desc::rpp(u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+            for r in desc::rpps(&buf[at..end]) {
                 if r.status != 0 {
                     failed += 1;
                 }
