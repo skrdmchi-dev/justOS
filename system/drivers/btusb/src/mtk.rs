@@ -131,10 +131,10 @@ pub fn pieces(s: &Section) -> Vec<(u8, core::ops::Range<usize>)> {
     let end = s.offset + s.size;
     while at < end {
         let n = PIECE.min(end - at);
-        let flag = if at == s.offset {
-            FLAG_START
-        } else if at + n == end {
+        let flag = if at + n == end {
             FLAG_END
+        } else if at == s.offset {
+            FLAG_START
         } else {
             FLAG_CONTINUE
         };
@@ -199,6 +199,8 @@ mod tests {
         assert_eq!(p[0], (FLAG_START, 224..474));
         assert_eq!(p[1], (FLAG_CONTINUE, 474..724));
         assert_eq!(p[2], (FLAG_END, 724..725));
+        // A section that fits in one piece must still end with FLAG_END.
+        assert_eq!(pieces(&s[1]), alloc::vec![(FLAG_END, 725..824)]);
         let c = section_start(&s[0]);
         assert_eq!(&c[..6], &[1, 1, 54, 0, 0, 0]);
         assert_eq!(c.len(), 5 + 53);

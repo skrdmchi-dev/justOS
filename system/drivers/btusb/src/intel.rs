@@ -241,6 +241,9 @@ pub fn download_plan(fw: &[u8], hw_variant: u8, sbe_type: u8) -> Result<Vec<Send
         if fw.get(RSA_HEADER_LEN) != Some(&0x06) || le32(fw, RSA_HEADER_LEN + CSS_HEADER_OFFSET) != Some(ECDSA_HEADER_VER) {
             return Err("no ECDSA header after the RSA one");
         }
+        if fw.len() < RSA_HEADER_LEN + ECDSA_HEADER_LEN {
+            return Err("file too short");
+        }
         match sbe_type {
             0 => rsa(&mut out),
             1 => {
@@ -367,6 +370,9 @@ mod tests {
         let plan = download_plan(&e, 0x17, 1).unwrap();
         assert_eq!(plan[0], (0, 644..772));
         assert_eq!(plan[3], (1, 964..968));
+        // Truncated inside the ECDSA header must fail instead of returning out-of-bounds ranges.
+        assert!(download_plan(&e[..RSA_HEADER_LEN + 64], 0x17, 1).is_err());
+        assert!(download_plan(&e[..RSA_HEADER_LEN + 64], 0x17, 0).is_err());
     }
 
     #[test]
