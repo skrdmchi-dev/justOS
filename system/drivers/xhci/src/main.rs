@@ -681,6 +681,38 @@ impl Xhci {
         ep.completions.lock().clear();
     }
 
+    /// Drops and re-adds one non-halted endpoint with its current context and
+    /// ring dequeue pointer so the controller resets its DATA0/DATA1 toggle to
+    /// DATA0 (xHCI §4.6.6), matching the device after CLEAR_FEATURE(ENDPOINT_HALT).
+    fn reset_toggle(&self, slot: &Slot, ep: &Endpoint) {
+        let dci = ep.dci;
+        if self.ep_state(slot, dci) == 1 {
+            let _ = self.command([0, 0, 0, TRB_STOP_EP << 10 | (dci as u32) << 16 | (slot.id as u32) << 24]);
+        }
+        let input = slot.input.lock();
+        self.clear_input(&input);
+        let slot_at = self.ctx_offset(1);
+        for i in 0..3 {
+            input.write::<u32>(slot_at + i * 4, slot.output.read::<u32>(i * 4));
+        }
+        let out_ep = dci as usize * self.csz;
+        let in_ep = self.ctx_offset(dci as usize + 1);
+        // Preserve endpoint parameters, clear EP State (bits 2:0), and set the
+        // current ring dequeue pointer + cycle bit.
+        input.write::<u32>(in_ep, slot.output.read::<u32>(out_ep) & !7);
+        input.write::<u32>(in_ep + 4, slot.output.read::<u32>(out_ep + 4));
+        let next = ep.ring.lock().next();
+        input.write::<u32>(in_ep + 8, next as u32);
+        input.write::<u32>(in_ep + 12, (next >> 32) as u32);
+        input.write::<u32>(in_ep + 16, slot.output.read::<u32>(out_ep + 16));
+        let bit = 1u32 << dci;
+        input.write::<u32>(0, bit);
+        input.write::<u32>(4, 1 | bit);
+        let phys = input.phys();
+        let _ = self.command_ok([phys as u32, (phys >> 32) as u32, 0, TRB_CONFIGURE_EP << 10 | (slot.id as u32) << 24]);
+        ep.completions.lock().clear();
+    }
+
     fn ep_state(&self, slot: &Slot, dci: u8) -> u32 {
         slot.output.read::<u32>(dci as usize * self.csz) & 7
     }
@@ -1199,8 +1231,8 @@ impl Host for Xhci {
         let Some(ep) = self.endpoint(&slot, dci) else { return E_INVAL };
         let _one = ep.busy.lock();
         match self.ep_state(&slot, dci) {
-            2 => self.recover(&slot, &ep), // halted
-            3 | 4 => self.set_dequeue(&slot, &ep),
+            2 => self.recover(&slot, &ep), // halted: Reset Endpoint resets toggle to DATA0
+            1 | 3 | 4 => self.reset_toggle(&slot, &ep),
             _ => {}
         }
         OK
