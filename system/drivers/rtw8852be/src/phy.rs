@@ -43,6 +43,8 @@ const RR_LCKST: u32 = 0xCF;
 const RR_LUTWA: u32 = 0x33;
 const RR_LUTWD0: u32 = 0x3F;
 const RR_LUTWE2: u32 = 0xEE;
+const RR_LUTWE: u32 = 0xEF;
+const RR_WLSEL: u32 = 0x02;
 // The 8851B's lock check and trims (reg.h).
 const RR_TM2: u32 = 0x43;
 const RR_BIASA: u32 = 0x60;
@@ -305,6 +307,7 @@ pub(crate) fn init(chip: &Chip, tables: &[(u32, phytbl::Table)], rfe: u8, cv: u8
         }
         chip.power_trim_b1();
         chip.rx_path_b1();
+        chip.btc_rf_init_b1(rfe);
         return Ok(out);
     }
     // __rtw8852bx_bb_sethw: no sounding without an NDP.
@@ -494,6 +497,22 @@ impl Chip {
         self.bb_mask(0x58DC, 0x3 << 30, 1);
         self.bb_mask(0x58DC, 0x3 << 30, 3);
         self.bb_mask(0x09A4, 0x7 << 2, 0);
+    }
+
+    /// rtw8851b_btc_init_cfg (RF TRX mask) + rtw8851b_btc_set_wl_rx_gain:
+    /// clear RF gnt-debug, allow Wi-Fi RX through the coex TRX LUT, and set
+    /// the non-shared-antenna LNA2 bit on 2-antenna boards (RFE 3*n+2 / 3*n+3).
+    fn btc_rf_init_b1(&self, rfe: u8) {
+        self.rf_w(0, RR_WLSEL, RFREG_MASK, 0);
+        self.rf_w(0, RR_LUTWE, RFREG_MASK, bit(17));
+        for (group, val) in b8851::btc_trx_masks(rfe) {
+            self.rf_w(0, RR_LUTWA, RFREG_MASK, group);
+            self.rf_w(0, RR_LUTWD0, RFREG_MASK, val);
+        }
+        self.rf_w(0, RR_LUTWE, RFREG_MASK, 0);
+        if !b8851::rfe_shared_antenna(rfe) {
+            self.rf_w(0, RR_WLSEL, 0x700, 0x4);
+        }
     }
 
     /// rtw8851b_set_channel_bb for a 20 MHz channel (the gain table, the
