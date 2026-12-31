@@ -365,6 +365,10 @@ impl Chip {
             self.clr32(RSP_CHK_SIG, bit(30));
         }
         self.pci_post_init();
+        // Enable PPDU status reports to host (rtw89_mac_cfg_ppdu_status_ax) so
+        // the receive worker gets real RSSI instead of -100 dBm.
+        self.w32(0xCE40, bit(0) | bit(1) | bit(3) | bit(5));
+        self.mask32(0x9C18, 0x3, 1);
         if !self.c {
             self.grant_wl();
         }

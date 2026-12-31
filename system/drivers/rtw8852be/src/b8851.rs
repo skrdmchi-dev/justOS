@@ -76,6 +76,23 @@ pub fn rfe_shared_antenna(rfe: u8) -> bool {
 /// (rtw89_mac_cfg_gnt).
 pub const LTE_SW_CFG_1_GNT_WL: u32 = 0x7700_7700;
 
+/// BB 0x5804 (OFDM) and 0x5808 (CCK) reference power word for `ref = 0`
+/// (rtw8851b_bb_cal_txpwr_ref: `base_cw_0db = 0x27`, `tssi_16dbm_cw = 0x12c`).
+pub const TXPWR_REF_B1: u32 = ((0x12C - (16 << 3)) << 18) | ((0x27 << 3) << 9);
+
+/// Default transmit power in dBm for the 8851B MAC rate/limit tables: well
+/// within 2.4 GHz and 5 GHz regulatory limits and 32x above the 0 dBm reset
+/// default.
+pub const DEFAULT_TXPWR_DBM: i8 = 15;
+
+/// Packs four identical MAC transmit power bytes (`txpwr_factor_mac = 1`,
+/// i.e. 0.5 dBm per LSB) into one 32-bit table word (R_AX_PWR_BY_RATE /
+/// R_AX_PWR_LMT / R_AX_PWR_RU_LMT).
+pub const fn txpwr_mac_word(dbm: i8) -> u32 {
+    let raw = (dbm.saturating_mul(2)) as u8;
+    u32::from_le_bytes([raw, raw, raw, raw])
+}
+
 /// (LUT group, TRX mask) pairs written to RR_LUTWA/RR_LUTWD0 in
 /// rtw8851b_btc_init_cfg so BT does not mask Wi-Fi RX when GNT_WL is low.
 pub fn btc_trx_masks(rfe: u8) -> [(u32, u32); 3] {
@@ -251,6 +268,14 @@ mod tests {
         for (reg, mask, v) in NCTL_POST {
             assert!(reg < 0x8000 && v <= mask >> mask.trailing_zeros(), "{reg:#x}");
         }
+    }
+
+    #[test]
+    fn txpwr_values() {
+        assert_eq!(TXPWR_REF_B1, 0x02B2_7000);
+        assert_eq!(txpwr_mac_word(15), 0x1E1E_1E1E);
+        assert_eq!(txpwr_mac_word(0), 0);
+        assert_eq!(txpwr_mac_word(-5), 0xF6F6_F6F6);
     }
 
     /// The blob made from rtw8851b_table.c: the entry counts and the first
