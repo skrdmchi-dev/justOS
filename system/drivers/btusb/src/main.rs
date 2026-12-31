@@ -282,6 +282,7 @@ struct RtlChip {
 /// The USB chips of Linux's btrtl table that load their patch the same
 /// way. Only the 8852B's files come with justOS.
 const RTL_CHIPS: &[RtlChip] = &[
+    RtlChip { lmp_subver: 0x8851, hci_rev: 0xb, hci_ver: 0xc, name: "RTL8851BU", fw: "rtl_bt/rtl8851bu_fw.bin", config: "rtl_bt/rtl8851bu_config.bin" },
     RtlChip { lmp_subver: 0x8852, hci_rev: 0xb, hci_ver: 0xb, name: "RTL8852BU", fw: "rtl_bt/rtl8852bu_fw.bin", config: "rtl_bt/rtl8852bu_config.bin" },
     RtlChip { lmp_subver: 0x8852, hci_rev: 0xa, hci_ver: 0xb, name: "RTL8852AU", fw: "rtl_bt/rtl8852au_fw.bin", config: "rtl_bt/rtl8852au_config.bin" },
     RtlChip { lmp_subver: 0x8852, hci_rev: 0xc, hci_ver: 0xc, name: "RTL8852CU", fw: "rtl_bt/rtl8852cu_fw.bin", config: "rtl_bt/rtl8852cu_config.bin" },
